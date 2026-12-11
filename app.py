@@ -1,0 +1,161 @@
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from yt_dlp import YoutubeDL
+from faster_whisper import WhisperModel
+
+APP_VERSION = "1.0.0"
+MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "5400"))
+MAX_OUTPUT_SECONDS = int(os.getenv("MAX_OUTPUT_SECONDS", "55"))
+MODEL_SIZE = os.getenv("WHISPER_MODEL", "tiny")
+ALLOWED_ORIGINS = [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "*").split(",") if x.strip()]
+
+app = FastAPI(title="AI Shorts Extractor API", version=APP_VERSION)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS if ALLOWED_ORIGINS != ["*"] else ["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+_whisper = None
+
+class ProcessRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=2000)
+    target_seconds: int = Field(default=45, ge=15, le=MAX_OUTPUT_SECONDS)
+    clips: int = Field(default=3, ge=1, le=6)
+
+def check_url(url: str) -> None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    allowed = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"}
+    if parsed.scheme not in {"http", "https"} or host not in allowed:
+        raise HTTPException(status_code=400, detail="Please provide a valid YouTube video URL.")
+
+def run(cmd):
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr[-2500:] or "Media processing failed.")
+
+def get_whisper():
+    global _whisper
+    if _whisper is None:
+        _whisper = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+    return _whisper
+
+def score_segment(text: str, duration: float) -> float:
+    words = re.findall(r"\\b[\\w']+\\b", text.lower())
+    if not words:
+        return 0
+    hooks = {"why", "how", "secret", "never", "impossible", "shocking", "actually", "discovered",
+             "mystery", "dangerous", "strange", "incredible", "because", "but", "imagine",
+             "surprisingly", "revealed", "unknown", "truth", "deadly"}
+    hook_score = sum(1 for w in words if w in hooks)
+    density = min(len(words) / max(duration, 1), 3.5)
+    punctuation = text.count("?") + text.count("!")
+    return (density * 2.0) + hook_score * 1.8 + punctuation * 0.7 + min(len(words), 45) * 0.025
+
+def choose_segments(segments, target_seconds: int, max_clips: int):
+    candidates = []
+    for seg in segments:
+        start = max(0.0, float(seg.start))
+        end = float(seg.end)
+        duration = end - start
+        text = (seg.text or "").strip()
+        if 5.5 <= duration <= 24 and len(text.split()) >= 7:
+            candidates.append({"start": start, "end": end, "duration": duration,
+                               "text": text, "score": score_segment(text, duration)})
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    chosen = []
+    total = 0
+    for item in candidates:
+        if len(chosen) >= max_clips or total + item["duration"] > target_seconds:
+            continue
+        if any(not (item["end"] + 2 < old["start"] or item["start"] > old["end"] + 2) for old in chosen):
+            continue
+        chosen.append(item)
+        total += item["duration"]
+    if not chosen:
+        raise RuntimeError("Could not find enough clear speech for a Short. Try a video with spoken narration.")
+    return sorted(chosen, key=lambda x: x["start"])
+
+@app.get("/")
+def root():
+    return {"name": "AI Shorts Extractor API", "version": APP_VERSION, "health": "/api/health"}
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "version": APP_VERSION}
+
+@app.post("/api/process")
+def process_video(payload: ProcessRequest):
+    check_url(payload.url)
+    work = Path(tempfile.mkdtemp(prefix="shorts_"))
+    try:
+        source = work / "source.mp4"
+        ydl_opts = {
+            "format": "bv*[height<=1080]+ba/b[height<=1080]/best",
+            "outtmpl": str(source),
+            "merge_output_format": "mp4",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "max_filesize": 1024 * 1024 * 1024,
+        }
+        with YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(payload.url, download=False)
+            duration = info.get("duration") or 0
+            if duration > MAX_VIDEO_SECONDS:
+                raise HTTPException(status_code=413, detail=f"Video is too long. Maximum allowed: {MAX_VIDEO_SECONDS // 60} minutes.")
+            ydl.download([payload.url])
+        downloaded = list(work.glob("source.*"))
+        if not downloaded:
+            downloaded = [p for p in work.iterdir() if p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}]
+        if not downloaded:
+            raise RuntimeError("Could not download/process this video. It may be private, age-restricted, or unavailable.")
+        source = downloaded[0]
+
+        model = get_whisper()
+        segments, _ = model.transcribe(str(source), vad_filter=True, word_timestamps=False)
+        selected = choose_segments(list(segments), payload.target_seconds, payload.clips)
+
+        rendered = []
+        for idx, seg in enumerate(selected, start=1):
+            clip = work / f"clip_{idx}.mp4"
+            length = seg["end"] - seg["start"]
+            run([
+                "ffmpeg", "-y", "-ss", str(seg["start"]), "-i", str(source), "-t", str(length),
+                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+                "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(clip)
+            ])
+            rendered.append(clip)
+
+        concat_file = work / "concat.txt"
+        concat_file.write_text("".join(f"file '{p.as_posix()}'\\n" for p in rendered), encoding="utf-8")
+        output = work / "ai_shorts_extractor.mp4"
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
+             "-c", "copy", "-movflags", "+faststart", str(output)])
+        return FileResponse(
+            output,
+            media_type="video/mp4",
+            filename="ai_shorts_extractor.mp4",
+            background=None,
+        )
+    except HTTPException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    except Exception as exc:
+        shutil.rmtree(work, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Processing failed: {str(exc)[:900]}")
