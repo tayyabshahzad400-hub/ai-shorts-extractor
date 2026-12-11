@@ -1,0 +1,5 @@
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+pydantic==2.11.5
+yt-dlp>=2025.5.22
+faster-whisper==1.1.1
