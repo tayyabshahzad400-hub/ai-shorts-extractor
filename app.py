@@ -114,7 +114,6 @@ def root():
 def health():
     return {"status": "ok", "version": APP_VERSION}
 
-@app.post("/api/process")
 # In-memory job registry. Jobs run in the background so proxy request timeouts
 # do not interrupt long downloads, transcription, or rendering.
 _jobs = {}
@@ -181,6 +180,7 @@ def run_processing(job_id: str, payload: ProcessRequest):
         job["message"] = f"Processing failed: {str(exc)[:900]}"
         shutil.rmtree(work, ignore_errors=True)
 
+@app.post("/api/process")
 @app.post("/api/process")
 def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
     check_url(payload.url)
