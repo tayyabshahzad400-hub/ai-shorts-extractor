@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Shorts Extractor</title>
+<style>
+:root{color-scheme:dark;--bg:#080d18;--panel:#111a2b;--line:#26344d;--muted:#9aabc4;--accent:#72e0c0}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#1b3550 0,transparent 35%),var(--bg);color:#f4f7fb;font:16px system-ui,-apple-system,Segoe UI,sans-serif;min-height:100vh;padding:24px 14px}
+main{max-width:760px;margin:0 auto}.brand{display:flex;align-items:center;gap:12px;margin:10px 0 28px}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#72e0c0,#5b8cff);display:grid;place-items:center;color:#07111b;font-weight:900;font-size:21px}.brand small{color:var(--muted)}h1{font-size:clamp(30px,7vw,48px);line-height:1.05;margin:0 0 12px;letter-spacing:-1.5px}.lead{color:var(--muted);line-height:1.6;margin:0 0 25px}.panel{background:rgba(17,26,43,.94);border:1px solid var(--line);border-radius:22px;padding:22px;box-shadow:0 22px 60px #0005}.field{display:block;font-size:14px;font-weight:700;margin:16px 0 8px}input,select{width:100%;border:1px solid #34435d;background:#0b1322;color:#fff;border-radius:12px;padding:15px;font:inherit;outline:none}input:focus,select:focus{border-color:var(--accent)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.hint{font-size:12px;color:var(--muted);margin-top:7px}.rights{font-size:12px;color:#b9c6d8;line-height:1.5;margin:18px 0}.btn{width:100%;border:0;border-radius:13px;padding:16px;background:linear-gradient(100deg,#72e0c0,#8dbbff);color:#07111b;font-weight:800;font-size:16px;cursor:pointer}.btn:disabled{opacity:.55;cursor:wait}.status{display:none;margin-top:18px;padding:14px;border-radius:12px;background:#0a1424;border:1px solid var(--line);line-height:1.5;overflow-wrap:anywhere}.status.show{display:block}.status.error{border-color:#9c4852;color:#ffc1c7}.status a{color:var(--accent);font-weight:700}.foot{text-align:center;color:#71829c;font-size:12px;margin:20px 0}@media(max-width:520px){.grid{grid-template-columns:1fr}.panel{padding:17px}}
+</style>
+</head>
+<body><main>
+<div class="brand"><div class="logo">S</div><div><strong>AI SHORTS EXTRACTOR</strong><br><small>Turn long videos into vertical Shorts</small></div></div>
+<h1>Find the moments<br>worth watching.</h1>
+<p class="lead">Paste a YouTube link. The extractor transcribes the video, selects engaging spoken moments, crops them to vertical 9:16, and combines them into one MP4.</p>
+<section class="panel">
+<form id="form">
+<label class="field" for="url">YouTube video link</label>
+<input id="url" type="url" placeholder="https://www.youtube.com/watch?v=..." required>
+<div class="grid">
+<div><label class="field" for="target">Final Short length</label><select id="target"><option value="30">Around 30 seconds</option><option value="45" selected>Around 45 seconds</option><option value="55">Around 55 seconds</option></select></div>
+<div><label class="field" for="clips">Number of moments</label><select id="clips"><option value="2">2 moments</option><option value="3" selected>3 moments</option><option value="4">4 moments</option><option value="5">5 moments</option><option value="6">6 moments</option></select></div>
+</div>
+<p class="hint">Processing time depends on video length and server capacity. First run may take longer while the speech model loads.</p>
+<p class="rights">Only submit videos you own or have explicit permission or a suitable licence to download, edit, and publish. A public YouTube link does not automatically grant reuse rights.</p>
+<button class="btn" id="submit" type="submit">Create my Short</button>
+</form>
+<div id="status" class="status" role="status" aria-live="polite"></div>
+</section>
+<p class="foot">AI Shorts Extractor · Automatic transcript-based moment selection · 9:16 MP4</p>
+</main>
+<script>
+const form=document.getElementById('form'),statusBox=document.getElementById('status'),button=document.getElementById('submit');
+form.addEventListener('submit',async e=>{
+ e.preventDefault(); statusBox.className='status show'; statusBox.textContent='Working… downloading and analyzing the video. Please keep this page open.'; button.disabled=true; button.textContent='Processing…';
+ try{
+  const response=await fetch('/api/process',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:document.getElementById('url').value.trim(),target_seconds:Number(document.getElementById('target').value),clips:Number(document.getElementById('clips').value)})});
+  if(!response.ok){let msg='Processing failed.';try{const data=await response.json();msg=data.detail||msg}catch{}throw new Error(msg)}
+  const blob=await response.blob(),downloadUrl=URL.createObjectURL(blob),a=document.createElement('a');a.href=downloadUrl;a.download='ai-shorts-extractor.mp4';document.body.appendChild(a);a.click();a.remove();
+  statusBox.textContent='Your Short is ready. The MP4 download should start automatically.';setTimeout(()=>URL.revokeObjectURL(downloadUrl),60000);
+ }catch(err){statusBox.className='status show error';statusBox.textContent=err.message||'Something went wrong. Please try again.'}
+ finally{button.disabled=false;button.textContent='Create my Short'}
+});
+</script></body></html>
