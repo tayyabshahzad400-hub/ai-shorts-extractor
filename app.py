@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from yt_dlp import YoutubeDL
 from faster_whisper import WhisperModel
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "5400"))
 MAX_OUTPUT_SECONDS = int(os.getenv("MAX_OUTPUT_SECONDS", "55"))
 MODEL_SIZE = os.getenv("WHISPER_MODEL", "tiny")
@@ -171,6 +171,12 @@ def run_processing(job_id: str, payload: ProcessRequest):
             "max_filesize": 700 * 1024 * 1024,
             "retries": 3,
             "fragment_retries": 3,
+            "extractor_args": {
+                "youtube": {"player_client": ["mweb", "tv", "web_safari"]},
+                "youtubepot-bgutilscript": {
+                    "server_home": ["/opt/bgutil-ytdlp-pot-provider/server"]
+                },
+            },
         }
         if cookies_b64:
             try:
