@@ -51,7 +51,8 @@ def run(cmd):
 def get_whisper():
     global _whisper
     if _whisper is None:
-        _whisper = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8")
+        _whisper = WhisperModel(MODEL_SIZE, device="cpu", compute_type="int8",
+                                cpu_threads=1, num_workers=1)
     return _whisper
 
 def score_segment(text: str, duration: float) -> float:
@@ -120,6 +121,8 @@ _jobs = {}
 
 def run_processing(job_id: str, payload: ProcessRequest):
     job = _jobs[job_id]
+    job["status"] = "processing"
+    job["message"] = "Preparing your video…"
     work = Path(tempfile.mkdtemp(prefix="shorts_"))
     job["work_dir"] = str(work)
     try:
@@ -148,8 +151,11 @@ def run_processing(job_id: str, payload: ProcessRequest):
         source = downloaded[0]
 
         job["message"] = "Loading AI speech model and analyzing video…"
+        job["message"] = "Loading AI speech model (first run can take a few minutes)…"
         model = get_whisper()
+        job["message"] = "AI model ready. Transcribing speech…"
         segments, _ = model.transcribe(str(source), vad_filter=True, word_timestamps=False)
+        job["message"] = "Finding the strongest moments in the transcript…"
         selected = choose_segments(list(segments), payload.target_seconds, payload.clips)
 
         rendered = []
@@ -180,7 +186,6 @@ def run_processing(job_id: str, payload: ProcessRequest):
         job["message"] = f"Processing failed: {str(exc)[:900]}"
         shutil.rmtree(work, ignore_errors=True)
 
-@app.post("/api/process")
 @app.post("/api/process")
 def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
     check_url(payload.url)
