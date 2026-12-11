@@ -31,27 +31,61 @@ main{max-width:760px;margin:0 auto}.brand{display:flex;align-items:center;gap:12
 </main>
 <script>
 const form=document.getElementById('form'),statusBox=document.getElementById('status'),button=document.getElementById('submit');
+async function fetchWithRetry(url,options={},attempts=5){
+ let lastError;
+ for(let attempt=0;attempt<attempts;attempt++){
+  try{
+   const controller=new AbortController();
+   const timeout=setTimeout(()=>controller.abort(),20000);
+   let response;
+   try{response=await fetch(url,{...options,signal:controller.signal})}
+   finally{clearTimeout(timeout)}
+   if(response.status>=500||response.status===408||response.status===429){
+    if(attempt===attempts-1)return response;
+    await new Promise(resolve=>setTimeout(resolve,Math.min(2000*Math.pow(2,attempt),12000)));
+    continue;
+   }
+   return response;
+  }catch(err){
+   lastError=err;
+   if(attempt===attempts-1)throw lastError;
+   statusBox.textContent='Connection temporarily interrupted. Reconnecting automatically…';
+   await new Promise(resolve=>setTimeout(resolve,Math.min(2000*Math.pow(2,attempt),12000)));
+  }
+ }
+ throw lastError||new Error('Network connection failed.');
+}
 form.addEventListener('submit',async e=>{
- e.preventDefault(); statusBox.className='status show'; statusBox.textContent='Working… downloading and analyzing the video. Please keep this page open.'; button.disabled=true; button.textContent='Processing…';
+ e.preventDefault(); statusBox.className='status show'; statusBox.textContent='Starting your job…'; button.disabled=true; button.textContent='Processing…';
+ const api='https://ai-shorts-extractor-production.up.railway.app';
  try{
-  const api='https://ai-shorts-extractor-production.up.railway.app';
   const response=await fetch(api+'/api/process',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:document.getElementById('url').value.trim(),target_seconds:Number(document.getElementById('target').value),clips:Number(document.getElementById('clips').value)})});
   const initial=await response.json().catch(()=>({}));
   if(!response.ok)throw new Error(initial.detail||'Could not start processing.');
   const jobId=initial.job_id;
   if(!jobId)throw new Error('Server did not return a processing job ID.');
-  let result;
+  let result,consecutiveFailures=0;
+  const startedAt=Date.now();
   while(true){
-   await new Promise(resolve=>setTimeout(resolve,3000));
-   const check=await fetch(api+'/api/status/'+encodeURIComponent(jobId));
-   result=await check.json().catch(()=>({}));
-   if(!check.ok)throw new Error(result.detail||'Could not check processing status.');
-   statusBox.textContent=result.message||'Processing your video… Please keep this page open.';
+   await new Promise(resolve=>setTimeout(resolve,4000));
+   if(Date.now()-startedAt>90*60*1000)throw new Error('Processing is taking too long. Please try a shorter video.');
+   try{
+    const check=await fetchWithRetry(api+'/api/status/'+encodeURIComponent(jobId),{},5);
+    result=await check.json().catch(()=>({}));
+    if(!check.ok)throw new Error(result.detail||'Could not check processing status.');
+    consecutiveFailures=0;
+    statusBox.textContent=result.message||'Processing your video… Please keep this page open.';
+   }catch(err){
+    consecutiveFailures++;
+    if(consecutiveFailures>=3)throw new Error('Server se connection bar bar toot raha hai. Aapka job shayad chal raha ho; page ko refresh karne ke bajaye 1 minute baad dobara check karein.');
+    statusBox.textContent='Connection lost briefly. Reconnecting… ('+consecutiveFailures+'/3)';
+    continue;
+   }
    if(result.status==='completed')break;
    if(result.status==='failed')throw new Error(result.message||'Video processing failed.');
   }
   statusBox.textContent='Preparing your MP4 download…';
-  const fileResponse=await fetch(api+'/api/download/'+encodeURIComponent(jobId));
+  const fileResponse=await fetchWithRetry(api+'/api/download/'+encodeURIComponent(jobId),{},3);
   if(!fileResponse.ok)throw new Error('Short is ready, but the download could not start. Please try again.');
   const blob=await fileResponse.blob(),downloadUrl=URL.createObjectURL(blob),a=document.createElement('a');a.href=downloadUrl;a.download='ai-shorts-extractor.mp4';document.body.appendChild(a);a.click();a.remove();
   statusBox.textContent='Your Short is ready. The MP4 download should start automatically.';setTimeout(()=>URL.revokeObjectURL(downloadUrl),60000);
