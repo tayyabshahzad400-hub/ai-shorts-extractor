@@ -112,7 +112,7 @@ def root():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 @app.get("/api/health")
-def health():
+async def health():
     return {"status": "ok", "version": APP_VERSION}
 
 # In-memory job registry. Jobs run in the background so proxy request timeouts
@@ -128,13 +128,13 @@ def run_processing(job_id: str, payload: ProcessRequest):
     try:
         source = work / "source.mp4"
         ydl_opts = {
-            "format": "bv*[height<=1080]+ba/b[height<=1080]/best",
+            "format": "bv*[height<=720]+ba/b[height<=720]/best",
             "outtmpl": str(source),
             "merge_output_format": "mp4",
             "noplaylist": True,
             "quiet": True,
             "no_warnings": True,
-            "max_filesize": 1024 * 1024 * 1024,
+            "max_filesize": 700 * 1024 * 1024,
         }
         job["message"] = "Downloading source video…"
         with YoutubeDL(ydl_opts) as ydl:
@@ -187,7 +187,7 @@ def run_processing(job_id: str, payload: ProcessRequest):
         shutil.rmtree(work, ignore_errors=True)
 
 @app.post("/api/process")
-def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
+async def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
     check_url(payload.url)
     import uuid
     job_id = uuid.uuid4().hex
@@ -196,7 +196,7 @@ def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
     return {"job_id": job_id, "status": "queued", "message": _jobs[job_id]["message"]}
 
 @app.get("/api/status/{job_id}")
-def job_status(job_id: str):
+async def job_status(job_id: str):
     job = _jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found. Please submit the video again.")
