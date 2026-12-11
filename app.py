@@ -127,6 +127,14 @@ def run_processing(job_id: str, payload: ProcessRequest):
     job["work_dir"] = str(work)
     try:
         source = work / "source.mp4"
+        # Optional private YouTube cookies: store a base64-encoded Netscape
+        # cookies.txt in Railway as YOUTUBE_COOKIES_BASE64. Never expose it to
+        # the browser or log its contents. The temporary file is deleted as
+        # soon as the source download finishes (or fails).
+        import base64
+        import binascii
+        cookies_path = work / "youtube_cookies.txt"
+        cookies_b64 = os.getenv("YOUTUBE_COOKIES_BASE64", "").strip()
         ydl_opts = {
             "format": "bv*[height<=720]+ba/b[height<=720]/best",
             "outtmpl": str(source),
@@ -135,14 +143,39 @@ def run_processing(job_id: str, payload: ProcessRequest):
             "quiet": True,
             "no_warnings": True,
             "max_filesize": 700 * 1024 * 1024,
+            "retries": 3,
+            "fragment_retries": 3,
         }
+        if cookies_b64:
+            try:
+                cookie_bytes = base64.b64decode(cookies_b64, validate=True)
+                if b"# Netscape HTTP Cookie File" not in cookie_bytes[:200]:
+                    raise ValueError("Invalid Netscape cookies.txt format.")
+                cookies_path.write_bytes(cookie_bytes)
+                os.chmod(cookies_path, 0o600)
+                ydl_opts["cookiefile"] = str(cookies_path)
+            except (binascii.Error, ValueError) as exc:
+                raise RuntimeError("YouTube cookies setting is invalid. Replace YOUTUBE_COOKIES_BASE64 with a valid base64-encoded Netscape cookies.txt file.") from exc
         job["message"] = "Downloading source video…"
-        with YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(payload.url, download=False)
-            duration = info.get("duration") or 0
-            if duration > MAX_VIDEO_SECONDS:
-                raise RuntimeError(f"Video is too long. Maximum allowed: {MAX_VIDEO_SECONDS // 60} minutes.")
-            ydl.download([payload.url])
+        try:
+            with YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(payload.url, download=False)
+                duration = info.get("duration") or 0
+                if duration > MAX_VIDEO_SECONDS:
+                    raise RuntimeError(f"Video is too long. Maximum allowed: {MAX_VIDEO_SECONDS // 60} minutes.")
+                ydl.download([payload.url])
+        except Exception as exc:
+            message = str(exc)
+            if "Sign in to confirm" in message or "not a bot" in message.lower():
+                if not cookies_b64:
+                    raise RuntimeError("YouTube blocked this server as automated traffic. Add your own exported Netscape cookies.txt as the private Railway variable YOUTUBE_COOKIES_BASE64, then retry. Cookies are never sent to the browser.") from exc
+                raise RuntimeError("YouTube still rejected the supplied cookies. They may be expired or YouTube may require additional verification. Export a fresh cookies.txt and update the private Railway variable.") from exc
+            raise
+        finally:
+            try:
+                cookies_path.unlink(missing_ok=True)
+            except Exception:
+                pass
         downloaded = list(work.glob("source.*"))
         if not downloaded:
             downloaded = [p for p in work.iterdir() if p.suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}]
