@@ -34,7 +34,7 @@ const form=document.getElementById('form'),statusBox=document.getElementById('st
 form.addEventListener('submit',async e=>{
  e.preventDefault(); statusBox.className='status show'; statusBox.textContent='Working… downloading and analyzing the video. Please keep this page open.'; button.disabled=true; button.textContent='Processing…';
  try{
-  const response=await fetch('/api/process',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:document.getElementById('url').value.trim(),target_seconds:Number(document.getElementById('target').value),clips:Number(document.getElementById('clips').value)})});
+  const response=await fetch('https://ai-shorts-extractor-production.up.railway.app/api/process',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:document.getElementById('url').value.trim(),target_seconds:Number(document.getElementById('target').value),clips:Number(document.getElementById('clips').value)})});
   if(!response.ok){let msg='Processing failed.';try{const data=await response.json();msg=data.detail||msg}catch{}throw new Error(msg)}
   const blob=await response.blob(),downloadUrl=URL.createObjectURL(blob),a=document.createElement('a');a.href=downloadUrl;a.download='ai-shorts-extractor.mp4';document.body.appendChild(a);a.click();a.remove();
   statusBox.textContent='Your Short is ready. The MP4 download should start automatically.';setTimeout(()=>URL.revokeObjectURL(downloadUrl),60000);
