@@ -67,15 +67,31 @@ def score_segment(text: str, duration: float) -> float:
     return (density * 2.0) + hook_score * 1.8 + punctuation * 0.7 + min(len(words), 45) * 0.025
 
 def choose_segments(segments, target_seconds: int, max_clips: int):
+    # Whisper often returns short sentence-sized segments. Build overlapping
+    # 8–20 second windows so the selector can find complete thoughts.
+    transcript = list(segments)
     candidates = []
-    for seg in segments:
-        start = max(0.0, float(seg.start))
-        end = float(seg.end)
-        duration = end - start
-        text = (seg.text or "").strip()
-        if 5.5 <= duration <= 24 and len(text.split()) >= 7:
-            candidates.append({"start": start, "end": end, "duration": duration,
-                               "text": text, "score": score_segment(text, duration)})
+    for i in range(len(transcript)):
+        first = transcript[i]
+        start = max(0.0, float(first.start))
+        parts = []
+        end = start
+        for seg in transcript[i:]:
+            seg_start = float(seg.start)
+            seg_end = float(seg.end)
+            if seg_start - end > 2.5:
+                break
+            end = seg_end
+            parts.append((seg.text or "").strip())
+            duration = end - start
+            if duration >= 8 and len(" ".join(parts).split()) >= 12:
+                text = " ".join(parts).strip()
+                if duration <= 20:
+                    candidates.append({"start": start, "end": end, "duration": duration,
+                                       "text": text, "score": score_segment(text, duration)})
+                break
+            if duration > 20:
+                break
     candidates.sort(key=lambda x: x["score"], reverse=True)
     chosen = []
     total = 0
