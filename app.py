@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from yt_dlp import YoutubeDL
 from faster_whisper import WhisperModel
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "5400"))
 MAX_OUTPUT_SECONDS = int(os.getenv("MAX_OUTPUT_SECONDS", "55"))
 MODEL_SIZE = os.getenv("WHISPER_MODEL", "tiny")
@@ -56,24 +56,30 @@ def get_whisper():
     return _whisper
 
 def score_segment(text: str, duration: float) -> float:
-    words = re.findall(r"\b[\w']+\b", text.lower())
+    lowered = text.lower()
+    words = re.findall(r"\b[\w']+\b", lowered)
     if not words:
-        return 0
+        return 0.0
     hooks = {"why", "how", "secret", "never", "impossible", "shocking", "actually", "discovered",
-             "mystery", "dangerous", "strange", "incredible", "because", "but", "imagine",
-             "surprisingly", "revealed", "unknown", "truth", "deadly"}
-    hook_score = sum(1 for w in words if w in hooks)
+             "mystery", "dangerous", "strange", "incredible", "because", "imagine", "surprisingly",
+             "revealed", "unknown", "truth", "deadly", "unexpected", "evidence", "explained"}
+    hook_score = min(sum(1 for word in words if word in hooks), 5)
     density = min(len(words) / max(duration, 1), 3.5)
-    punctuation = text.count("?") + text.count("!")
-    return (density * 2.0) + hook_score * 1.8 + punctuation * 0.7 + min(len(words), 45) * 0.025
+    questions = min(text.count("?"), 2)
+    exclamations = min(text.count("!"), 2)
+    complete_thought = 1.0 if text.rstrip().endswith((".", "?", "!")) else 0.0
+    intro_penalty = 2.0 if any(p in lowered for p in (
+        "welcome back to", "like and subscribe", "in this video", "don't forget to subscribe"
+    )) else 0.0
+    return (density * 2.0) + hook_score * 1.25 + questions * 1.1 + exclamations * 0.45 + complete_thought - intro_penalty
 
 def choose_segments(segments, target_seconds: int, max_clips: int):
-    # Whisper often returns short sentence-sized segments. Build overlapping
-    # 8–20 second windows so the selector can find complete thoughts.
+    # Score several overlapping windows per transcript start instead of only
+    # the first qualifying window. This gives the selector more complete
+    # thoughts to compare and reduces accidental early cut-offs.
     transcript = list(segments)
     candidates = []
-    for i in range(len(transcript)):
-        first = transcript[i]
+    for i, first in enumerate(transcript):
         start = max(0.0, float(first.start))
         parts = []
         end = start
@@ -85,24 +91,44 @@ def choose_segments(segments, target_seconds: int, max_clips: int):
             end = seg_end
             parts.append((seg.text or "").strip())
             duration = end - start
-            if duration >= 8 and len(" ".join(parts).split()) >= 12:
+            word_count = len(" ".join(parts).split())
+            if duration > 18:
+                break
+            if 8 <= duration <= 18 and word_count >= 12:
                 text = " ".join(parts).strip()
-                if duration <= 20:
-                    candidates.append({"start": start, "end": end, "duration": duration,
-                                       "text": text, "score": score_segment(text, duration)})
-                break
-            if duration > 20:
-                break
-    candidates.sort(key=lambda x: x["score"], reverse=True)
+                candidates.append({
+                    "start": start, "end": end, "duration": duration,
+                    "text": text, "score": score_segment(text, duration)
+                })
+    if not candidates:
+        raise RuntimeError("Could not find enough clear speech for a Short. Try a video with spoken narration.")
+
     chosen = []
-    total = 0
-    for item in candidates:
-        if len(chosen) >= max_clips or total + item["duration"] > target_seconds:
-            continue
-        if any(not (item["end"] + 2 < old["start"] or item["start"] > old["end"] + 2) for old in chosen):
-            continue
-        chosen.append(item)
-        total += item["duration"]
+    total = 0.0
+    remaining = candidates[:]
+    while remaining and len(chosen) < max_clips:
+        best = None
+        best_score = float("-inf")
+        for item in remaining:
+            if total + item["duration"] > target_seconds:
+                continue
+            if any(not (item["end"] + 2 < old["start"] or item["start"] > old["end"] + 2) for old in chosen):
+                continue
+            item_words = set(re.findall(r"\b[\w']+\b", item["text"].lower()))
+            similarity = 0.0
+            for old in chosen:
+                old_words = set(re.findall(r"\b[\w']+\b", old["text"].lower()))
+                union = item_words | old_words
+                if union:
+                    similarity = max(similarity, len(item_words & old_words) / len(union))
+            adjusted = item["score"] * (1.0 - min(similarity, 0.65) * 0.45)
+            if adjusted > best_score:
+                best, best_score = item, adjusted
+        if best is None:
+            break
+        chosen.append(best)
+        total += best["duration"]
+        remaining.remove(best)
     if not chosen:
         raise RuntimeError("Could not find enough clear speech for a Short. Try a video with spoken narration.")
     return sorted(chosen, key=lambda x: x["start"])
@@ -213,7 +239,8 @@ def run_processing(job_id: str, payload: ProcessRequest):
             length = seg["end"] - seg["start"]
             run([
                 "ffmpeg", "-y", "-ss", str(seg["start"]), "-i", str(source), "-t", str(length),
-                "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920",
+                "-filter_complex", "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:10[bg];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[v]",
+                "-map", "[v]", "-map", "0:a?",
                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(clip)
