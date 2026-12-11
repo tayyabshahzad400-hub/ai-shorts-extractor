@@ -150,13 +150,28 @@ def run_processing(job_id: str, payload: ProcessRequest):
             raise RuntimeError("Could not download/process this video. It may be private, age-restricted, or unavailable.")
         source = downloaded[0]
 
-        job["message"] = "Loading AI speech model and analyzing video…"
         job["message"] = "Loading AI speech model (first run can take a few minutes)…"
         model = get_whisper()
         job["message"] = "AI model ready. Transcribing speech…"
-        segments, _ = model.transcribe(str(source), vad_filter=True, word_timestamps=False)
-        job["message"] = "Finding the strongest moments in the transcript…"
-        selected = choose_segments(list(segments), payload.target_seconds, payload.clips)
+        # Consume the lazy transcript iterator explicitly so progress is visible.
+        # A single-beam decode is substantially faster on a small free CPU.
+        segments, _ = model.transcribe(
+            str(source),
+            beam_size=1,
+            best_of=1,
+            condition_on_previous_text=False,
+            vad_filter=True,
+            word_timestamps=False,
+        )
+        transcript = []
+        for segment in segments:
+            transcript.append(segment)
+            if len(transcript) % 20 == 0:
+                job["message"] = f"Transcribing speech… {len(transcript)} sections analyzed."
+        if not transcript:
+            raise RuntimeError("No speech was detected in this video. Please try a video with clear spoken narration.")
+        job["message"] = f"Analyzed {len(transcript)} speech sections. Finding the strongest moments…"
+        selected = choose_segments(transcript, payload.target_seconds, payload.clips)
 
         rendered = []
         for idx, seg in enumerate(selected, start=1):
