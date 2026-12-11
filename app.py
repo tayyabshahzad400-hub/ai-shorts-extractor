@@ -174,7 +174,7 @@ def run_processing(job_id: str, payload: ProcessRequest):
 
         job["message"] = "Combining final Short…"
         concat_file = work / "concat.txt"
-        concat_file.write_text("".join(f"file '{p.as_posix()}'\\n" for p in rendered), encoding="utf-8")
+        concat_file.write_text("".join(f"file '{p.as_posix()}'\n" for p in rendered), encoding="utf-8")
         output = work / "ai_shorts_extractor.mp4"
         run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
              "-c", "copy", "-movflags", "+faststart", str(output)])
