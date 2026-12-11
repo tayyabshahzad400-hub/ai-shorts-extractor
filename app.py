@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from yt_dlp import YoutubeDL
 from faster_whisper import WhisperModel
@@ -91,7 +92,7 @@ def choose_segments(segments, target_seconds: int, max_clips: int):
 
 @app.get("/")
 def root():
-    return {"name": "AI Shorts Extractor API", "version": APP_VERSION, "health": "/api/health"}
+    return FileResponse(Path(__file__).parent / "static" / "index.html")
 
 @app.get("/api/health")
 def health():
@@ -151,7 +152,7 @@ def process_video(payload: ProcessRequest):
             output,
             media_type="video/mp4",
             filename="ai_shorts_extractor.mp4",
-            background=None,
+            background=BackgroundTask(shutil.rmtree, work, ignore_errors=True),
         )
     except HTTPException:
         shutil.rmtree(work, ignore_errors=True)
