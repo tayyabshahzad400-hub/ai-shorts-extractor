@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
@@ -115,9 +115,14 @@ def health():
     return {"status": "ok", "version": APP_VERSION}
 
 @app.post("/api/process")
-def process_video(payload: ProcessRequest):
-    check_url(payload.url)
+# In-memory job registry. Jobs run in the background so proxy request timeouts
+# do not interrupt long downloads, transcription, or rendering.
+_jobs = {}
+
+def run_processing(job_id: str, payload: ProcessRequest):
+    job = _jobs[job_id]
     work = Path(tempfile.mkdtemp(prefix="shorts_"))
+    job["work_dir"] = str(work)
     try:
         source = work / "source.mp4"
         ydl_opts = {
@@ -129,11 +134,12 @@ def process_video(payload: ProcessRequest):
             "no_warnings": True,
             "max_filesize": 1024 * 1024 * 1024,
         }
+        job["message"] = "Downloading source video…"
         with YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(payload.url, download=False)
             duration = info.get("duration") or 0
             if duration > MAX_VIDEO_SECONDS:
-                raise HTTPException(status_code=413, detail=f"Video is too long. Maximum allowed: {MAX_VIDEO_SECONDS // 60} minutes.")
+                raise RuntimeError(f"Video is too long. Maximum allowed: {MAX_VIDEO_SECONDS // 60} minutes.")
             ydl.download([payload.url])
         downloaded = list(work.glob("source.*"))
         if not downloaded:
@@ -142,12 +148,14 @@ def process_video(payload: ProcessRequest):
             raise RuntimeError("Could not download/process this video. It may be private, age-restricted, or unavailable.")
         source = downloaded[0]
 
+        job["message"] = "Loading AI speech model and analyzing video…"
         model = get_whisper()
         segments, _ = model.transcribe(str(source), vad_filter=True, word_timestamps=False)
         selected = choose_segments(list(segments), payload.target_seconds, payload.clips)
 
         rendered = []
         for idx, seg in enumerate(selected, start=1):
+            job["message"] = f"Rendering selected moment {idx} of {len(selected)}…"
             clip = work / f"clip_{idx}.mp4"
             length = seg["end"] - seg["start"]
             run([
@@ -159,20 +167,43 @@ def process_video(payload: ProcessRequest):
             ])
             rendered.append(clip)
 
+        job["message"] = "Combining final Short…"
         concat_file = work / "concat.txt"
-        concat_file.write_text("".join(f"file '{p.as_posix()}'\n" for p in rendered), encoding="utf-8")
+        concat_file.write_text("".join(f"file '{p.as_posix()}'\\n" for p in rendered), encoding="utf-8")
         output = work / "ai_shorts_extractor.mp4"
         run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
              "-c", "copy", "-movflags", "+faststart", str(output)])
-        return FileResponse(
-            output,
-            media_type="video/mp4",
-            filename="ai_shorts_extractor.mp4",
-            background=BackgroundTask(shutil.rmtree, work, ignore_errors=True),
-        )
-    except HTTPException:
-        shutil.rmtree(work, ignore_errors=True)
-        raise
+        job["output"] = str(output)
+        job["status"] = "completed"
+        job["message"] = "Your Short is ready to download."
     except Exception as exc:
+        job["status"] = "failed"
+        job["message"] = f"Processing failed: {str(exc)[:900]}"
         shutil.rmtree(work, ignore_errors=True)
-        raise HTTPException(status_code=500, detail=f"Processing failed: {str(exc)[:900]}")
+
+@app.post("/api/process")
+def process_video(payload: ProcessRequest, background_tasks: BackgroundTasks):
+    check_url(payload.url)
+    import uuid
+    job_id = uuid.uuid4().hex
+    _jobs[job_id] = {"status": "queued", "message": "Your job is queued. Processing will start shortly."}
+    background_tasks.add_task(run_processing, job_id, payload)
+    return {"job_id": job_id, "status": "queued", "message": _jobs[job_id]["message"]}
+
+@app.get("/api/status/{job_id}")
+def job_status(job_id: str):
+    job = _jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found. Please submit the video again.")
+    return {"status": job["status"], "message": job["message"]}
+
+@app.get("/api/download/{job_id}")
+def download_result(job_id: str):
+    job = _jobs.get(job_id)
+    if not job or job.get("status") != "completed" or not job.get("output"):
+        raise HTTPException(status_code=404, detail="The Short is not ready yet.")
+    output = Path(job["output"])
+    work_dir = job.get("work_dir")
+    _jobs.pop(job_id, None)
+    cleanup = BackgroundTask(shutil.rmtree, work_dir, ignore_errors=True) if work_dir else None
+    return FileResponse(output, media_type="video/mp4", filename="ai-shorts-extractor.mp4", background=cleanup)
