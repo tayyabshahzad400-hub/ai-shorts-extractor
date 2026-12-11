@@ -4,3 +4,4 @@ pydantic==2.11.5
 yt-dlp>=2025.5.22
 faster-whisper==1.1.1
 requests>=2.32.0
+bgutil-ytdlp-pot-provider>=1.2.2
